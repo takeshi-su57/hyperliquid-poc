@@ -1,0 +1,16 @@
+[Unit]
+Description=Hyperliquid fills download for the research universe (hyperliquid-poc; random order, resumable)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/work/Documents/luckyplans/hyperliquid-poc
+# one pass over the universe (new wallets first, then refreshes); restarts an hour after a pass ends
+ExecStart=/home/work/.nvm/versions/node/v26.13.1/bin/node scripts/fills.mjs --set universe --since 2025-12-01 --budget 650
+Restart=always
+RestartSec=3600
+
+[Install]
+WantedBy=default.target

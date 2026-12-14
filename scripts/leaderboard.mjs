@@ -4,7 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { DATA, ensureDir, utcDay, writeJsonAtomic, log } from '../lib/hl.mjs';
+import crypto from 'node:crypto';
+import { DATA, ensureDir, utcDay, readJson, writeJsonAtomic, log } from '../lib/hl.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? Number(process.argv[i + 1]) : d; };
 const RULE = { minAccount: arg('min-account', 5000), maxTurnover: arg('max-turnover', 200), minMonthVlm: arg('min-month-vlm', 50000) };
@@ -34,4 +35,23 @@ for (const r of rows) {
 }
 candidates.sort((a, b) => b.allTimePnl - a.allTimePnl);
 writeJsonAtomic(path.join(DATA, 'candidates.json'), { day, rule: RULE, wallets: rows.length, tradedThisMonth: traded, candidates });
-log(`leaderboard ${day}: ${rows.length} wallets, ${traded} traded this month, ${candidates.length} candidates (rule ${JSON.stringify(RULE)})`);
+
+// Research universe: every leaderboard wallet except high-turnover ones (account >= $1k and
+// month turnover >= maxTurnover). Losers and emptied accounts stay in: picking only today's
+// winners would make any backtest look good. Ordered by a hash of the address, so any prefix
+// is a random sample and new wallets slot in without reshuffling the ones already fetched.
+const hash = (a) => crypto.createHash('sha256').update(a).digest('hex');
+const universe = [];
+for (const r of rows) {
+  const acct = num(r.accountValue), m = win(r, 'month'), all = win(r, 'allTime');
+  if (acct >= 1000 && num(m.vlm) / acct >= RULE.maxTurnover) continue;
+  universe.push({ address: r.ethAddress.toLowerCase(), accountValue: acct, monthVlm: num(m.vlm), allTimePnl: num(all.pnl), allTimeVlm: num(all.vlm), order: hash(r.ethAddress.toLowerCase()) });
+}
+universe.sort((a, b) => (a.order < b.order ? -1 : 1));
+// keep wallets seen on earlier days (a wallet may drop off the leaderboard; it stays in the study)
+const prev = readJson(path.join(DATA, 'universe.json'), { wallets: [] }).wallets;
+const have = new Set(universe.map((u) => u.address));
+for (const p of prev) if (!have.has(p.address)) universe.push({ ...p, droppedOff: p.droppedOff || day });
+universe.sort((a, b) => (a.order < b.order ? -1 : 1));
+writeJsonAtomic(path.join(DATA, 'universe.json'), { day, rule: { maxTurnover: RULE.maxTurnover, minAccountForTurnover: 1000 }, wallets: universe });
+log(`leaderboard ${day}: ${rows.length} wallets, ${traded} traded this month, ${candidates.length} candidates, universe ${universe.length} (rule ${JSON.stringify(RULE)})`);

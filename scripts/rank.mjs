@@ -11,44 +11,21 @@
 // Usage: node scripts/rank.mjs [--days 90] [--copy-bps 7] [--min-hold-min 10] [--min-positions 10]
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA, readGzipLines, orderFills, readJson, writeJsonAtomic, log } from '../lib/hl.mjs';
+import { DATA, readJson, writeJsonAtomic, log } from '../lib/hl.mjs';
+import { loadFills, positionsFromFills, listFillWallets } from '../lib/positions.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? Number(process.argv[i + 1]) : d; };
 const DAYS = arg('days', 90), COPY_BPS = arg('copy-bps', 7), MIN_HOLD = arg('min-hold-min', 10), MIN_POS = arg('min-positions', 10);
 const since = Date.now() - DAYS * 86400_000;
 const cand = Object.fromEntries((readJson(path.join(DATA, 'candidates.json'), { candidates: [] }).candidates).map((c) => [c.address, c]));
 const state = readJson(path.join(DATA, 'fills-state.json'), {});
-const dir = path.join(DATA, 'fills');
 
-// spot fills have coins like '@107' or 'PURR/USDC'; we rank perps only
-export const isPerp = (coin) => !coin.startsWith('@') && !coin.includes('/');
 const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
 
-export function positionsFromFills(fills) {
-  // fills: slim rows sorted by time; returns closed positions
-  const open = {}, closed = [];
-  for (const f of fills) {
-    const [time, coin, px, sz, side, , startPosition, closedPnl, fee] = f;
-    const p = Number(px), q = Number(sz), signed = side === 'B' ? q : -q;
-    const before = Number(startPosition), after = before + signed;
-    let o = open[coin];
-    if (!o && before === 0) o = open[coin] = { coin, side: signed > 0 ? 'long' : 'short', open: time, ntl: 0, maxNtl: 0, pnl: 0, fee: 0, fills: 0 };
-    if (!o) continue; // position opened before our history starts: skip until flat
-    o.ntl += p * q; o.pnl += Number(closedPnl); o.fee += Number(fee); o.fills++;
-    o.maxNtl = Math.max(o.maxNtl, Math.abs(after) * p);
-    if (after === 0 || Math.sign(after) !== Math.sign(before) && before !== 0) {
-      closed.push({ ...o, close: time });
-      delete open[coin];
-      if (after !== 0) open[coin] = { coin, side: after > 0 ? 'long' : 'short', open: time, ntl: Math.abs(after) * p, maxNtl: Math.abs(after) * p, pnl: 0, fee: 0, fills: 1 };
-    }
-  }
-  return closed;
-}
-
 const rows = [];
-for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
-  const addr = f.replace('.ndjson.gz', '');
-  const fills = orderFills(readGzipLines(path.join(dir, f)).map((l) => JSON.parse(l)).filter((f) => isPerp(f[1])));
+for (const addr of listFillWallets()) {
+  if (!cand[addr]) continue; // ranking = today's candidates; the backtest uses the whole sample
+  const fills = loadFills(addr);
   const pos = positionsFromFills(fills).filter((p) => p.close >= since);
   if (pos.length < MIN_POS) continue;
   const holds = pos.map((p) => (p.close - p.open) / 60_000);
@@ -58,7 +35,7 @@ for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
   const followerNtl = copyable.reduce((s, p) => s + p.ntl, 0);
   const grossBps = copyable.map((p) => p.pnl / Math.max(p.maxNtl, 1) * 1e4);
   rows.push({
-    address: addr, accountValue: cand[addr]?.accountValue ?? null, completeHistory: !!state[addr]?.complete,
+    address: addr, accountValue: cand[addr]?.accountValue ?? null, history: state[addr]?.since ? new Date(state[addr].since).toISOString().slice(0, 10) : 'all',
     positions: pos.length, copyable: copyable.length, winRate: +(pos.filter((p) => p.pnl - p.fee > 0).length / pos.length).toFixed(3),
     medianHoldMin: +median(holds).toFixed(1), medianCopyableMoveBps: grossBps.length ? +median(grossBps).toFixed(1) : null,
     leaderPnl: Math.round(leader), followerPnl: Math.round(follower), followerReturnBps: followerNtl ? +(follower / followerNtl * 1e4).toFixed(1) : null,
@@ -69,10 +46,10 @@ rows.sort((a, b) => b.followerPnl - a.followerPnl);
 writeJsonAtomic(path.join(DATA, 'ranking.json'), { generatedAt: new Date().toISOString(), params: { DAYS, COPY_BPS, MIN_HOLD, MIN_POS }, rows });
 
 const fmt = (n) => n == null ? '—' : Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(2)}M` : `$${(n / 1e3).toFixed(1)}k`;
-const md = [`# Hyperliquid own ranking (last ${DAYS} days)`, '', `Generated ${new Date().toISOString()} from ${rows.length} wallets with at least ${MIN_POS} closed positions. Follower estimate = leader closed PnL on positions held ≥ ${MIN_HOLD} min, minus ${COPY_BPS} bps per side of traded notional (fee + book + 5 s drift). Funding not included. "History" = whether the API returned the wallet's full history.`, '',
+const md = [`# Hyperliquid own ranking (last ${DAYS} days)`, '', `Generated ${new Date().toISOString()} from ${rows.length} wallets with at least ${MIN_POS} closed positions. Follower estimate = leader closed PnL on positions held ≥ ${MIN_HOLD} min, minus ${COPY_BPS} bps per side of traded notional (fee + book + 5 s drift). Funding not included. "History" = the date fills were fetched from.`, '',
   `Positive follower estimate: ${rows.filter((r) => r.followerPnl > 0).length} of ${rows.length}.`, '',
   '| # | Wallet | Account | Positions (copyable) | Win rate | Median hold | Median move (bps) | Leader PnL | Follower est. | Follower bps | History |', '|---|---|---|---|---|---|---|---|---|---|---|',
-  ...rows.slice(0, 50).map((r, i) => `| ${i + 1} | \`${r.address}\` | ${fmt(r.accountValue)} | ${r.positions} (${r.copyable}) | ${(r.winRate * 100).toFixed(0)}% | ${r.medianHoldMin} min | ${r.medianCopyableMoveBps ?? '—'} | ${fmt(r.leaderPnl)} | ${fmt(r.followerPnl)} | ${r.followerReturnBps ?? '—'} | ${r.completeHistory ? 'full' : 'partial'} |`)];
+  ...rows.slice(0, 50).map((r, i) => `| ${i + 1} | \`${r.address}\` | ${fmt(r.accountValue)} | ${r.positions} (${r.copyable}) | ${(r.winRate * 100).toFixed(0)}% | ${r.medianHoldMin} min | ${r.medianCopyableMoveBps ?? '—'} | ${fmt(r.leaderPnl)} | ${fmt(r.followerPnl)} | ${r.followerReturnBps ?? '—'} | from ${r.history} |`)];
 fs.mkdirSync(path.resolve(DATA, '..', 'reports'), { recursive: true });
 fs.writeFileSync(path.resolve(DATA, '..', 'reports', 'ranking.md'), md.join('\n') + '\n');
 log(`rank: ${rows.length} wallets ranked, ${rows.filter((r) => r.followerPnl > 0).length} with positive follower estimate`);

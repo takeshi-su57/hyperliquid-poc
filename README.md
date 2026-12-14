@@ -26,13 +26,30 @@ We copy human-level traders: positions held minutes to days, at follower sizes o
 
 | Script | Does |
 | --- | --- |
-| `scripts/leaderboard.mjs` | Saves `data/leaderboard/<day>.json.gz`, writes `data/candidates.json` |
-| `scripts/fills.mjs` | Fills of every candidate into `data/fills/<address>.ndjson.gz`; resumable and incremental (`data/fills-state.json`) |
+| `scripts/leaderboard.mjs` | Saves `data/leaderboard/<day>.json.gz`; writes `data/candidates.json` (today's profitable human-level wallets) and `data/universe.json` (research universe, see below) |
+| `scripts/fills.mjs` | Fills since 2025-12-01 (merged per order) of the universe, in its random order, into `data/fills/<address>.ndjson.gz`; resumable and incremental (`data/fills-state.json`) |
+| `scripts/funding.mjs` | Hourly funding rates of the coins carrying 98% of the sample's traded notional (max 80) |
+| `scripts/backtest.mjs` | Out-of-sample copy backtest on the fetched sample → `data/backtest.json`, `reports/backtest.md` |
 | `scripts/record.mjs` | Always on: every trade (`data/trades/<day>.ndjson`) + 20-level books of the top 40 markets every 30 s (`data/books/<day>.ndjson`); disconnects in `data/gaps.ndjson`; finished days are gzipped |
 | `scripts/candles.mjs` | Yesterday's 1-minute candles of the top 120 markets (the API keeps only ~3.5 days) |
 | `scripts/rank.mjs` | Own ranking: positions rebuilt from fills, leader PnL, follower estimate after copy cost → `data/ranking.json`, `reports/ranking.md` |
 | `scripts/check-positions.mjs <addr>…` | Rebuilt positions vs live positions |
 | `scripts/status.mjs` | Recorder freshness, gaps, disk use, backfill progress |
+
+## Research design: no look-ahead
+
+`candidates.json` keeps only wallets that are profitable today. A backtest on that list would pick yesterday's winners with today's knowledge and look good for the wrong reason. The backtest therefore runs on the **research universe**: every leaderboard wallet except high-turnover ones (account ≥ $1k and monthly turnover ≥ 200×). It has 44,984 wallets on 2026-12-14, of which 24,813 lost money all time. Wallets are fetched in a fixed random order (by address hash), so the fetched part is always a random sample. Wallets that later drop off the leaderboard stay in.
+
+Each month D from 2026-03-01:
+1. Rank wallets on positions closed in [D − 90 d, D), using only data before D.
+2. Take the top 20 with a positive score.
+3. Copy every position they open in [D, D + 30 d) at $10k peak notional, with 7 bps per side cost and funding charged.
+
+Compared against copying every eligible wallet (a random pick), the bottom 20, and the top 20 by plain leader PnL.
+
+Excluded: spot (`@N`, `X/USDC`), outcome markets (`#N`, binary payoffs), and positions under $100 peak notional.
+
+Remaining bias: membership in the universe is decided by today's leaderboard (account ≥ $100k or all-time volume ≥ $10M today). Small wallets that stopped trading are missing.
 
 ## Weight budget (one IP)
 
@@ -40,17 +57,16 @@ The processes share Hyperliquid's 1,200 weight/min per IP:
 
 | Process | Budget |
 | --- | --- |
-| Recorder | 300 (books: 40 × 2 per 30 s = 160/min; market list refresh ~240 every 6 h) |
-| Daily job: fills | 700 |
-| Daily job: candles | 200 (runs before fills, not at the same time) |
+| Recorder (`hl-recorder`) | 300 (books: 40 × 2 per 30 s = 160/min; market list refresh ~240 every 6 h) |
+| Fills (`hl-fills`, continuous) | 650 (~7 wallets/min; the whole universe takes several days) |
+| Daily job (`hl-daily`): candles, funding | 200 |
 
 ## Running
 
 ```bash
-cp systemd/hl-recorder.service systemd/hl-daily.service systemd/hl-daily.timer ~/.config/systemd/user/
+cp systemd/*.service systemd/*.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now hl-recorder hl-daily.timer
-systemctl --user start hl-daily          # first run = full backfill, ~2 days
+systemctl --user enable --now hl-recorder hl-fills hl-daily.timer
 journalctl --user -u hl-recorder -f -o cat
 node scripts/status.mjs
 ```
@@ -65,7 +81,6 @@ This server had 84 GB free on 2026-12-14. Retention is not automatic yet.
 
 ## Not done yet
 
-- Funding payments in the follower estimate (`userFunding` per wallet, or `fundingHistory` per coin).
 - Wallets whose API history is cut off need Hyperliquid's S3 archive (`s3://hl-mainnet-node-data`, requester pays, needs an AWS account; owner decision).
 - Simulation (copy each candidate's positions with the cost floor, out of sample) and the `be` adapter.
 - Execution (agent key per follower), which waits until live mode is back.

@@ -6,7 +6,7 @@ import { DATA, WeightBudget, makeInfo, readGzipLines, orderFills } from '../lib/
 const info = makeInfo(new WeightBudget(100));
 const dexs = [''].concat((await info({ type: 'perpDexs' })).filter(Boolean).map((d) => d.name));
 for (const addr of process.argv.slice(2)) {
-  const fills = orderFills(readGzipLines(path.join(DATA, 'fills', `${addr}.ndjson.gz`)).map((l) => JSON.parse(l)).filter((f) => !f[1].startsWith('@') && !f[1].includes('/')));
+  const fills = orderFills(readGzipLines(path.join(DATA, 'fills', `${addr}.ndjson.gz`)).map((l) => JSON.parse(l)).filter((f) => !f[1].startsWith('@') && !f[1].startsWith('#') && !f[1].includes('/')));
   const last = {};
   for (const f of fills) last[f[1]] = Number(f[6]) + (f[4] === 'B' ? 1 : -1) * Number(f[3]);
   const live = {};
