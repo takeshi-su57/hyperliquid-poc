@@ -1,0 +1,11 @@
+[Unit]
+Description=Hyperliquid daily job: leaderboard, candles, candidate fills, own ranking (hyperliquid-poc)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/work/Documents/luckyplans/hyperliquid-poc
+Environment=NODE=/home/work/.nvm/versions/node/v26.13.1/bin/node
+ExecStart=/home/work/Documents/luckyplans/hyperliquid-poc/scripts/daily.sh
+TimeoutStartSec=infinity

@@ -1,0 +1,15 @@
+[Unit]
+Description=Hyperliquid trades + order-book recorder (hyperliquid-poc, daily NDJSON files)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/work/Documents/luckyplans/hyperliquid-poc
+ExecStart=/home/work/.nvm/versions/node/v26.13.1/bin/node scripts/record.mjs --book-markets 40 --book-s 30 --budget 300
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
