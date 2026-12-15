@@ -44,32 +44,47 @@ function compressOldDays() {
 }
 
 // --- websocket trades ---
+let replayFloor = STARTED_AT - 60_000; // replayed trades older than this are already recorded (or never wanted)
 let ws = null, subscribed = new Set(), lastMsg = 0, downSince = null, downReason = '';
 let minute = { trades: 0, ntl: 0, msgs: 0 };
 function connect() {
-  ws = new WebSocket(WS_URL);
+  const sock = ws = new WebSocket(WS_URL);
+  const opening = setTimeout(() => { if (sock === ws && sock.readyState !== 1) drop(sock, 'connect timeout'); }, 20_000);
   subscribed = new Set();
   ws.onopen = () => {
+    if (sock !== ws) return sock.close();
+    clearTimeout(opening);
+    if (downSince) replayFloor = downSince - 60_000;
     for (const c of coins) subscribe(c);
     if (downSince) { fs.appendFileSync(gapsFile, JSON.stringify({ from: downSince, to: Date.now(), reason: downReason }) + '\n'); log(`reconnected after ${((Date.now() - downSince) / 1000).toFixed(0)} s`); }
     downSince = null; lastMsg = Date.now();
   };
   ws.onmessage = (e) => {
+    if (sock !== ws) return;
     lastMsg = Date.now();
     const m = JSON.parse(e.data);
     if (m.channel !== 'trades') return;
     minute.msgs++;
     for (const t of m.data) {
       // the first message after subscribing replays recent trades (for quiet markets, days
-      // old): keep replays only from a minute before this process started (they fill short
-      // reconnect gaps); tids dedupe them
-      if (t.time < STARTED_AT - 60_000 || seenTid(t.tid)) continue;
+      // old): keep only those from a minute before this process started or the connection
+      // dropped (they fill short gaps); tids dedupe them
+      if (t.time < replayFloor || seenTid(t.tid)) continue;
       write('trades', tradesDir, t.time, JSON.stringify([t.time, t.coin, t.side, t.px, t.sz, t.users[0], t.users[1], t.tid, t.hash]));
       minute.trades++; minute.ntl += Number(t.px) * Number(t.sz);
     }
   };
-  ws.onclose = (e) => { if (!downSince) { downSince = Date.now(); downReason = `close ${e.code}`; } setTimeout(connect, 3000); };
+  ws.onclose = (e) => { clearTimeout(opening); drop(sock, `close ${e.code}`); };
   ws.onerror = () => {};
+}
+// Leave a socket and reconnect at once. Waiting for onclose of a dead connection took 15 minutes
+// (the close handshake never completes), so the old socket is simply abandoned.
+function drop(sock, reason) {
+  if (sock !== ws) return;
+  if (!downSince) { downSince = lastMsg || Date.now(); downReason = reason; }
+  ws = null;
+  try { sock.close(); } catch { /* already closed */ }
+  setTimeout(connect, 3000);
 }
 function subscribe(c) { if (ws?.readyState === 1 && !subscribed.has(c)) { ws.send(JSON.stringify({ method: 'subscribe', subscription: { type: 'trades', coin: c } })); subscribed.add(c); } }
 // tid memory for snapshot dedupe (bounded)
@@ -96,7 +111,7 @@ connect();
 bookLoop();
 setInterval(() => ws?.readyState === 1 && ws.send(JSON.stringify({ method: 'ping' })), 30_000);
 // watchdog: no message for 60 s -> reconnect
-setInterval(() => { if (ws?.readyState === 1 && Date.now() - lastMsg > 60_000) { downSince = Date.now(); downReason = 'stale 60 s'; ws.close(); } }, 15_000);
+setInterval(() => { if (ws?.readyState === 1 && Date.now() - lastMsg > 60_000) drop(ws, 'stale 60 s'); }, 15_000);
 setInterval(async () => { try { await refreshMarkets(); for (const c of coins) subscribe(c); } catch (e) { log(`refresh: ${e.message}`); } }, 6 * 3600_000);
 setInterval(() => { log(`minute: ${minute.trades} trades, $${(minute.ntl / 1e6).toFixed(1)}M, ${minute.msgs} msgs, ${subscribed.size} subscribed`); minute = { trades: 0, ntl: 0, msgs: 0 }; }, 60_000);
 setInterval(() => { try { compressOldDays(); } catch (e) { log(`compress: ${e.message}`); } }, 15 * 60_000);
