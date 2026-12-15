@@ -40,6 +40,26 @@ We copy human-level traders: positions held minutes to days, at follower sizes o
 
 `candidates.json` keeps only wallets that are profitable today. A backtest on that list would pick yesterday's winners with today's knowledge and look good for the wrong reason. The backtest therefore runs on the **research universe**: every leaderboard wallet except high-turnover ones (account ≥ $1k and monthly turnover ≥ 200×). It has 44,984 wallets on 2026-12-14, of which 24,813 lost money all time. Wallets are fetched in a fixed random order (by address hash), so the fetched part is always a random sample. Wallets that later drop off the leaderboard stay in.
 
+### How the backtest counts
+
+- The follower is simulated along the leader's fills at market prices, with 7 bps per side and hourly funding. Copies still open at the end are valued at the market price.
+- Copy size uses only what was known in advance: the wallet's median position in the lookback maps to $10k, capped at $20k, with at most 3 open copies per wallet.
+- About 0.5 % of positions have fills that Hyperliquid's API does not return (ten examples re-requested with and without `aggregateByTime`, same hole). They are left out. On the other 1.07 M closed positions, PnL rebuilt from prices matches Hyperliquid's `closedPnl` within 0.1 % in total.
+
+### Result on 2026-12-15: no copyable edge shown
+
+Top 20 wallets per month, 9 months:
+
+| Sample | Wallets | Net | Without best 5 wallets | Months positive |
+|---|---|---|---|---|
+| First half (`reports/backtest-seen.md`) | 3,691 | +$20.7k | -$158.6k | 6/9 |
+| Wallets fetched later (`reports/backtest-fresh.md`) | 2,311 | -$36.3k | -$150.8k | 4/9 |
+| All (`reports/backtest.md`) | 6,010 | +$146.3k | -$15.4k | 6/9 |
+
+At 15 instead of 7 bps per side, the full sample loses $39.1k. The ranking does order wallets (per copy: top +$16, everyone -$17, bottom -$28), but not by enough to pay for copying.
+
+An earlier version reported +$541k. It ignored positions still open at the end, which held $619k of losses, and it sized copies on each position's final peak, which is not known in advance.
+
 Each month D from 2026-03-01:
 1. Rank wallets on positions closed in [D − 90 d, D), using only data before D.
 2. Take the top 20 with a positive score.
